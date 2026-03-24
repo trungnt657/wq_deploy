@@ -1,0 +1,24 @@
+# Web Framework and Server
+fastapi
+uvicorn[standard]
+gunicorn
+
+# Data Handling and Scientific Computing
+pandas
+numpy
+joblib
+
+# Forecasting/Machine Learning
+xgboost
+
+# Timezone Handling
+pytz
+
+# ThingsBoard REST Client
+tb-rest-client
+
+# Utility/Caching
+requests
+cachetools
+jinja2
+scikit-learn

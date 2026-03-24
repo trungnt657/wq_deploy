@@ -1,0 +1,678 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>{{ title }}</title>
+  <!-- Full ECharts bundle for richer visuals -->
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #fff;
+      color: #1f2937;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid #e5e7eb;
+      background: #fff;
+      gap: 12px;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 16px;
+      white-space: nowrap;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: 1;
+    }
+    .metric-selector {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .metric-btn {
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      background: #f3f4f6;
+      color: #374151;
+      border: 1px solid #e5e7eb;
+      cursor: pointer;
+      transition: background 0.2s;
+      user-select: none;
+    }
+    .metric-btn:hover {
+      background: #e5e7eb;
+    }
+    .metric-btn.active {
+      background: #0ea5e9;
+      color: #fff;
+      border-color: #0ea5e9;
+    }
+
+
+    .toggle-forecast {
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      background: #0ea5e9;
+      color: #fff;
+      border: none;
+      cursor: pointer;
+      transition: background 0.2s;
+      user-select: none;
+    }
+    .toggle-forecast:hover {
+      background: #0284c7;
+    }
+    .toggle-forecast.disabled {
+      background: #9ca3af;
+      cursor: not-allowed;
+    }
+    .viewframe-selector {
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      background: #f3f4f6;
+      color: #374151;
+      border: 1px solid #e5e7eb;
+      cursor: pointer;
+      outline: none;
+    }
+    .viewframe-selector:hover {
+      background: #e5e7eb;
+    }
+    .viewframe-selector:focus {
+      border-color: #0ea5e9;
+    }
+    main {
+      padding: 12px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+    #chart {
+      width: 100%;
+      height: 75vh;
+      min-height: 400px;
+      border-radius: 8px;
+      background: #f9fafb;
+    }
+    @media (max-width: 768px) {
+      header {
+        flex-direction: column;
+        gap: 12px;
+        align-items: flex-start;
+      }
+      .header-left {
+        width: 100%;
+      }
+      .metric-selector {
+        width: 100%;
+      }
+      .metric-btn {
+        flex: 1;
+        min-width: 80px;
+      }
+      #chart {
+        height: 60vh;
+      }
+    }
+  </style>
+</head>
+<body
+  data-ws-base="{{ ws_base }}"
+  data-default-pool="{{ default_pool }}"
+  data-default-window="{{ default_window }}"
+  data-smoothing-default="{{ '1' if smoothing_default else '0' }}"
+  data-fixed-pool="{{ '1' if fixed_pool else '0' }}"
+  data-predict-base="{{ predict_base }}"
+
+  <header>
+    <div class="title">
+      <span> {{ title }}</span>
+    </div>
+    <div class="header-left">
+      <div class="metric-selector" id="metricSelector">
+        <!-- Metric buttons will be dynamically inserted here -->
+      </div>
+      <select id="viewframeSelector" class="viewframe-selector" title="Số điểm hiển thị">
+        <option value="15">15 điểm</option>
+        <option value="30">30 điểm</option>
+        <option value="50">50 điểm</option>
+      </select>
+      <button id="toggleForecast" class="toggle-forecast" title="Bật/tắt dự đoán AI">
+         Hiện dự đoán
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <div id="chart"></div>
+  </main>
+
+  <script>
+    const METRICS = {{ metrics | tojson | safe }};
+    const GROUPS  = {{ y_axis_groups | tojson | safe }};
+    const rootEl = document.body;
+    const WS_BASE = rootEl.dataset.wsBase || "";
+    const DEF_POOL = rootEl.dataset.defaultPool;
+    const PREDICT_BASE = rootEl.dataset.predictBase || "/predict/vstring";
+
+    const key2metric = Object.fromEntries(METRICS.map(m => [m.key, m]));
+    const group2index = Object.fromEntries(GROUPS.map((g, idx) => [g, idx]));
+
+    const metricSelectorEl = document.getElementById('metricSelector');
+
+    let showForecast = false;  // Default to hiding predictions
+    let currentMetric = METRICS.find(m => m.key === 'temperature') || METRICS[0];  // Default to Temperature
+    let visiblePointsCount = 15;  // Default to 15 points
+    const toggleBtn = document.getElementById('toggleForecast');
+    const viewframeSelector = document.getElementById('viewframeSelector');
+
+    function updateToggleButton() {
+      if (showForecast) {
+        toggleBtn.textContent = 'Ẩn dự đoán';
+        toggleBtn.classList.remove('disabled');
+      } else {
+        toggleBtn.textContent = 'Hiện dự đoán';
+        toggleBtn.classList.remove('disabled');
+      }
+    }
+
+    toggleBtn.addEventListener('click', () => {
+      showForecast = !showForecast;
+      updateToggleButton();
+      refreshChart();
+      console.log(`Hiển thị dự đoán: ${showForecast ? 'BẬT' : 'TẮT'}`);
+    });
+
+    viewframeSelector.addEventListener('change', (e) => {
+      visiblePointsCount = parseInt(e.target.value);
+      refreshChart();
+      console.log(`Số điểm hiển thị: ${visiblePointsCount}`);
+    });
+
+    // Translate metric labels to Vietnamese
+    function translateLabel(label) {
+      const translations = {
+        'Temperature': 'Nhiệt độ',
+        'pH Level': 'Độ pH',
+        'Dissolved Oxygen': 'Oxy hòa tan',
+        'Turbidity': 'Độ đục',
+        'Salinity': 'Độ mặn'
+      };
+      return translations[label] || label;
+    }
+
+    // Create metric selector buttons
+    function initMetricSelector() {
+      metricSelectorEl.innerHTML = '';
+      METRICS.forEach((metric, index) => {
+        const btn = document.createElement('button');
+        btn.className = 'metric-btn';
+        btn.textContent = translateLabel(metric.label);
+        btn.dataset.metricKey = metric.key;
+        
+        if (metric.key === currentMetric.key) {
+          btn.classList.add('active');
+        }
+        
+        btn.addEventListener('click', () => {
+          // Update active button
+          document.querySelectorAll('.metric-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          
+          // Update current metric
+          currentMetric = metric;
+          
+          // Rebuild chart with new metric
+          buildChartOption();
+          refreshChart();
+          
+          console.log(`Chuyển sang chỉ số: ${translateLabel(metric.label)}`);
+        });
+        
+        metricSelectorEl.appendChild(btn);
+      });
+    }
+
+    const chart = echarts.init(document.getElementById('chart'), null, { renderer: 'canvas' });
+
+    const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4'];
+
+    function buildChartOption() {
+      const m = currentMetric;
+      const metricIndex = METRICS.findIndex(metric => metric.key === m.key);
+      const baseColor = colors[metricIndex % colors.length];
+      const translatedLabel = translateLabel(m.label);
+      
+      // Single y-axis for the current metric
+      const yAxis = {
+        type: 'value',
+        name: `${translatedLabel} (${m.unit})`,
+        nameLocation: 'middle',
+        nameGap: 50,
+        nameTextStyle: { fontWeight: 'bold', fontSize: 14 },
+        position: 'left',
+        axisLabel: { 
+          color: '#374151', 
+          fontSize: 11,
+        },
+        axisLine: { lineStyle: { color: '#d1d5db', width: 1 } },
+        splitLine: { lineStyle: { color: '#e5e7eb', opacity: 0.5 } },
+        min: m.min,
+        max: m.max
+      };
+
+      // Two series: actual and forecast for the current metric
+      const series = [
+        {
+          name: `${translatedLabel} (Thực tế)`,
+          type: 'line',
+          showSymbol: true,
+          symbol: 'circle',
+          symbolSize: 10,
+          smooth: false,
+          encode: { x: 'date', y: m.key },
+          datasetIndex: 0,
+          lineStyle: {
+            color: baseColor,
+            width: 3.5,
+            type: 'solid'
+          },
+          itemStyle: { 
+            color: baseColor,
+            borderColor: '#fff',
+            borderWidth: 2
+          },
+          areaStyle: {
+            color: {
+              type: 'linear',
+              x: 0, y: 0, x2: 0, y2: 1,
+              colorStops: [
+                { offset: 0, color: `${baseColor}55` },
+                { offset: 1, color: `${baseColor}05` }
+              ]
+            }
+          },
+          emphasis: {
+            focus: 'series',
+            itemStyle: { borderWidth: 3 }
+          }
+        },
+        {
+          name: `${translatedLabel} (Dự đoán)`,
+          type: 'line',
+          showSymbol: true,
+          symbol: 'circle',
+          symbolSize: 10,
+          smooth: true,
+          encode: { x: 'date', y: m.key },
+          datasetIndex: 1,
+          lineStyle: {
+            color: baseColor,
+            width: 3.5,
+            type: 'dashed',
+            opacity: 0.75
+          },
+          itemStyle: { 
+            color: baseColor, 
+            opacity: 0.75,
+            borderColor: '#fff',
+            borderWidth: 2
+          },
+          emphasis: {
+            focus: 'series',
+            itemStyle: { borderWidth: 3 }
+          }
+        }
+      ];
+
+      const baseOption = {
+        backgroundColor: '#ffffff',
+        animation: { duration: 900, easing: 'cubicOut' },
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'cross', lineStyle: { color: '#94a3b8', width: 1 } },
+          confine: true,
+          backgroundColor: 'rgba(15,23,42,0.92)',
+          borderColor: 'rgba(255,255,255,0.08)',
+          borderWidth: 1,
+          textStyle: { color: '#e2e8f0' },
+          formatter: function(params) {
+            if (!params || params.length === 0) return '';
+            
+            // Timestamps are in GMT+7 (Bangkok time)
+            const date = new Date(params[0].value.date);
+            let result = `<strong>${date.toLocaleString()}</strong><br/>`;
+            
+            params.forEach(param => {
+              const value = param.value[param.dimensionNames[param.encode.y[0]]];
+              if (value !== null && value !== undefined) {
+                result += `${param.marker} ${param.seriesName}: <strong>${value.toFixed(2)} ${m.unit}</strong><br/>`;
+              }
+            });
+            
+            return result;
+          }
+        },
+        legend: {
+          data: series.map(s => s.name),
+          textStyle: { color: '#334155', fontSize: 12, fontWeight: 600 },
+          top: 10,
+          left: 'center',
+          itemGap: 22,
+          selectedMode: false  // Disable legend interactivity
+        },
+        grid: {
+          left: 78,
+          right: 36,
+          top: 62,
+          bottom: 78,
+          containLabel: false
+        },
+        dataZoom: [
+          { 
+            type: 'inside', 
+            throttle: 50,
+            start: 0,
+            end: 100,
+            zoomLock: true,  // Lock zoom level
+            zoomOnMouseWheel: false,  // Disable zoom
+            moveOnMouseWheel: 'shift'  // Pan with shift+scroll or just scroll
+          }
+        ],
+        xAxis: {
+          type: 'time',
+          axisLabel: {
+            color: '#334155',
+            fontSize: 11,
+            formatter: function (value) {
+              // Timestamps are in GMT+7 (Bangkok time) from server
+              const date = new Date(value);
+              return date.getHours() + ':' + String(date.getMinutes()).padStart(2, '0');
+            }
+          },
+          axisLine: { lineStyle: { color: '#cbd5e1', width: 1.2 } },
+          splitLine: { lineStyle: { color: 'rgba(148,163,184,0.18)' } }
+        },
+        yAxis: {
+          ...yAxis,
+          axisLabel: { color: '#334155', fontSize: 11 },
+          axisLine: { lineStyle: { color: '#cbd5e1', width: 1.2 } },
+          splitLine: { lineStyle: { color: 'rgba(148,163,184,0.22)' } }
+        },
+        series: series,
+        dataset: [
+          { source: [] },
+          { source: [] }
+        ]
+      };
+
+      chart.setOption(baseOption, true);
+    }
+
+    // Initialize metric selector and chart
+    initMetricSelector();
+    buildChartOption();
+    
+    window.addEventListener('resize', () => chart.resize());
+    
+    const MAX_BUFFER_SIZE = 100;  // Fixed 30-point window
+
+    let ws = null;
+    let bufferActual = [];
+    let bufferForecast = [];
+    let reconnectCount = 0;
+    let forecastUpdateInterval = null;
+
+    function addToBuffer(buffer, data) {
+      buffer.push(data);
+      if (buffer.length > MAX_BUFFER_SIZE) {
+        buffer.shift();
+      }
+    }
+
+    function refreshChart() {
+      // Only show forecast data if toggle is enabled
+      const forecastData = showForecast ? bufferForecast : [];
+      
+      // Calculate zoom percentage based on actual data only (not including forecast)
+      const totalActualPoints = bufferActual.length;
+      const visiblePoints = Math.min(visiblePointsCount, totalActualPoints);
+      
+      // Calculate start percentage based only on actual data
+      const startPercent = totalActualPoints > visiblePointsCount 
+        ? ((totalActualPoints - visiblePoints) / totalActualPoints) * 100 
+        : 0;
+      
+      chart.setOption({
+        dataset: [
+          { source: bufferActual },
+          { source: forecastData }
+        ],
+        dataZoom: [
+          {
+            type: 'inside',
+            start: startPercent,
+            end: 100,
+            zoomLock: true,  // Lock zoom level to maintain window size
+            zoomOnMouseWheel: false,  // Disable zoom
+            moveOnMouseWheel: 'shift'  // Pan with shift+scroll or just scroll
+          }
+        ]
+      }, false, true);
+    }
+
+    function wsUrl(poolOrDevice, keys) {
+      const proto = (location.protocol === 'https:') ? 'wss' : 'ws';
+      const qs = keys && keys.length ? `?keys=${encodeURIComponent(keys.join(','))}` : '';
+      
+      let basePath = WS_BASE;
+      if (basePath && !basePath.endsWith('/')) {
+        basePath += '/';
+      }
+      if (basePath.startsWith('/')) {
+        basePath = basePath.slice(1);
+      }
+      
+      const encodedPool = encodeURIComponent(poolOrDevice);
+      const path = basePath ? `/${basePath}ws/${encodedPool}${qs}` : `/ws/${encodedPool}${qs}`;
+      
+      return `${proto}://${location.host}${path}`;
+    }
+
+    function parseToTimestamp(dateStr) {
+      const date = new Date(dateStr);
+      return date.getTime();
+    }
+
+    async function fetchForecast(poolOrDevice) {
+      try {
+        console.log(`Đang lấy dự đoán cho ${poolOrDevice}...`);
+        const encodedPool = encodeURIComponent(poolOrDevice);
+        const resp = await fetch(`${PREDICT_BASE}/${encodedPool}`);
+        
+        if (!resp.ok) {
+          console.warn('Lấy dự đoán thất bại:', resp.status, resp.statusText);
+          return [];
+        }
+        
+        const arr = await resp.json();
+        
+        if (!Array.isArray(arr) || arr.length === 0) {
+          console.warn('Không nhận được dữ liệu dự đoán');
+          return [];
+        }
+
+        const processedForecast = arr.map(row => {
+          const out = {};
+          
+          if (row.date) {
+            out.date = parseToTimestamp(row.date);
+          } else {
+            console.warn('Dòng dự đoán thiếu ngày:', row);
+            return null;
+          }
+
+          METRICS.forEach(m => {
+            if (row.hasOwnProperty(m.key)) {
+              out[m.key] = row[m.key];
+            }
+          });
+
+          return out;
+        }).filter(row => row !== null);
+
+        console.log(`Đang xử lý ${processedForecast.length} điểm dự đoán`);
+        return processedForecast;
+      } catch (error) {
+        console.error('Lỗi khi lấy dự đoán:', error);
+        return [];
+      }
+    }
+
+    async function updateForecast() {
+      try {
+        const newForecast = await fetchForecast(DEF_POOL);
+        if (newForecast && newForecast.length > 0) {
+          bufferForecast = newForecast;
+          refreshChart();  // Will respect the showForecast toggle
+          console.log(`Đã cập nhật dự đoán với ${newForecast.length} điểm`);
+        }
+      } catch (error) {
+        console.error('Lỗi khi cập nhật dự đoán:', error);
+      }
+    }
+
+    function connect() {
+      disconnect();
+      const poolOrDevice = DEF_POOL;
+      const keys = METRICS.map(m => m.key);
+
+      const url = wsUrl(poolOrDevice, keys);
+      console.log('Kết nối WebSocket:', url);
+      
+      ws = new WebSocket(url);
+
+      ws.onopen = async () => {
+        console.log('Kết nối WebSocket thành công');
+        reconnectCount = 0;
+        
+        if (forecastUpdateInterval) {
+          clearInterval(forecastUpdateInterval);
+        }
+        
+        await updateForecast();
+        forecastUpdateInterval = setInterval(updateForecast, 30000);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+
+          if (msg.type === 'history' && Array.isArray(msg.data)) {
+            // Take only last 30 points from history
+            const historyData = msg.data.slice(-MAX_BUFFER_SIZE);
+            
+            bufferActual = historyData.map(row => {
+              const processedRow = {};
+              processedRow.date = parseToTimestamp(row.date);
+              
+              METRICS.forEach(m => {
+                if (row.hasOwnProperty(m.key)) {
+                  processedRow[m.key] = row[m.key];
+                }
+              });
+              
+              return processedRow;
+            });
+            
+            refreshChart();
+            console.log(`Đã tải ${bufferActual.length} điểm lịch sử (giới hạn ${MAX_BUFFER_SIZE})`);
+            
+          } else if (msg.type === 'point' && msg.data) {
+            const processedPoint = {};
+            processedPoint.date = parseToTimestamp(msg.data.date);
+            
+            METRICS.forEach(m => {
+              if (msg.data.hasOwnProperty(m.key)) {
+                processedPoint[m.key] = msg.data[m.key];
+              }
+            });
+            
+            addToBuffer(bufferActual, processedPoint);
+            refreshChart();
+            
+          } else if (msg.type === 'status') {
+            console.log('Trạng thái:', msg.message);
+          } else if (msg.type === 'error') {
+            console.error('Lỗi máy chủ:', msg.message);
+          }
+        } catch (error) {
+          console.error('Lỗi phân tích tin nhắn:', error);
+        }
+      };
+
+      ws.onclose = (event) => {
+        console.log('Ngắt kết nối WebSocket');
+        
+        if (forecastUpdateInterval) {
+          clearInterval(forecastUpdateInterval);
+          forecastUpdateInterval = null;
+        }
+        
+        reconnectCount++;
+        const delay = Math.min(1500 * Math.pow(1.5, reconnectCount), 30000);
+        console.log(`Đang kết nối lại sau ${delay}ms (lần thử ${reconnectCount})`);
+        setTimeout(() => connect(), delay);
+      };
+
+      ws.onerror = (error) => {
+        console.error('Lỗi WebSocket:', error);
+      };
+    }
+
+    function disconnect() {
+      if (ws) {
+        try {
+          ws.close();
+        } catch (error) {
+          console.error('Lỗi khi đóng WebSocket:', error);
+        }
+        ws = null;
+      }
+      
+      if (forecastUpdateInterval) {
+        clearInterval(forecastUpdateInterval);
+        forecastUpdateInterval = null;
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (!ws || ws.readyState !== WebSocket.OPEN)) {
+        connect();
+      }
+    });
+
+    // Start connection
+    connect();
+
+    window.addEventListener('beforeunload', () => {
+      disconnect();
+    });
+  </script>
+</body>
+</html>
